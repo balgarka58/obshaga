@@ -27,12 +27,10 @@ except ImportError:
 # =====================================================================
 
 from core.common import (
-    DATABASE_URL,
     DB_PATH,
     TERMS_JSON_PATH,
     SECRET_KEY,
     ADMIN_PASSWORD,
-    TIMEZONE_STR,
     TZ,
     normalize_neon_pooler_url,
     verify_secret,
@@ -40,18 +38,11 @@ from core.common import (
     generate_teacher_token,
     decode_user_id,
     _normalize_search_str,
-    _get_trigrams,
-    _compute_similarity_preindexed,
     compute_fuzzy_similarity,
 )
 from core.calendar_ui import (
     TIME_WINDOW_OPTIONS,
-    WEEKDAY_NAMES_RU,
-    WEEKDAY_SHORT_RU,
-    MONTH_SHORT_RU,
-    MONTH_FULL_RU,
     MODULE_SHORT_BADGE,
-    _normalize_timestamps,
     filter_df_by_time_window,
     build_calendar_data,
     build_calendar_html,
@@ -841,7 +832,7 @@ def fetch_student_data(student_id: str) -> pd.DataFrame:
     try:
         conn, is_postgres = get_db_connection()
     except Exception as e:
-        st.error(f"Не удалось подключиться к базе данных: {e}")
+        st.error("Не удалось подключиться к базе данных. Попробуйте обновить страницу чуть позже.")
         return pd.DataFrame(columns=ANSWERS_COLUMNS)
 
     ans_rows = []
@@ -906,7 +897,7 @@ def fetch_teacher_class_data(
     try:
         conn, is_postgres = get_db_connection()
     except Exception as e:
-        st.error(f"Не удалось подключиться к базе данных: {e}")
+        st.error("Не удалось подключиться к базе данных. Попробуйте обновить страницу чуть позже.")
         return teacher_name, [], pd.DataFrame(columns=ANSWERS_COLUMNS)
 
     ans_rows = []
@@ -1018,7 +1009,7 @@ def fetch_all_data() -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     try:
         conn, is_postgres = get_db_connection()
     except Exception as e:
-        st.error(f"Не удалось подключиться к базе данных: {e}")
+        st.error("Не удалось подключиться к базе данных. Попробуйте обновить страницу чуть позже.")
         return (
             pd.DataFrame(columns=ANSWERS_COLUMNS),
             pd.DataFrame(columns=TEACHER_COLUMNS),
@@ -1211,7 +1202,7 @@ def build_class_summary_df(
             )
             uname_raw = str(r0["username"]).lstrip("@") if r0["username"] else ""
             safe_excel_name = (
-                str(r0["full_name"] or "").strip().lstrip("=+-@")
+                str(r0["full_name"] or "").strip().lstrip("=+-@\t\r")
                 or f"Ученик #{str(uid)[-4:]}"
             )
             safe_excel_uname = f"@{uname_raw}" if uname_raw else "—"
@@ -1519,6 +1510,7 @@ def run_dashboard_app():
         st.title("🎓 Личный кабинет ученика")
 
         if not verify_student_access(student_id_str, token_param):
+            time.sleep(0.4)
             st.error("🔒 Доступ ограничен: ссылка устарела или была сброшена.")
             st.stop()
             return
@@ -1579,8 +1571,8 @@ def run_dashboard_app():
                 key="student_refresh_btn",
                 use_container_width=True,
             ):
-                fetch_student_data.clear(str(student_uid))
-                get_current_student_token_version.clear(str(student_uid))
+                fetch_student_data.clear(student_id_str)
+                get_current_student_token_version.clear(student_id_str)
                 st.rerun()
 
         if window_df.empty:
@@ -1612,6 +1604,7 @@ def run_dashboard_app():
         st.title("👨‍🏫 Кабинет преподавателя")
 
         if not teacher_code or not verify_teacher_access(teacher_code, token_param):
+            time.sleep(0.4)
             st.error("🔒 Доступ ограничен: отсутствует токен или ссылка обновлена.")
             st.stop()
             return
@@ -1722,7 +1715,7 @@ def run_dashboard_app():
                 key="teacher_refresh_btn",
                 use_container_width=True,
             ):
-                fetch_teacher_class_data.clear()
+                fetch_teacher_class_data.clear(teacher_code)
                 get_current_teacher_token_version.clear(str(teacher_code))
                 st.rerun()
 

@@ -44,42 +44,24 @@ from aiogram.client.default import DefaultBotProperties
 
 from core.common import (
     BOT_TOKEN,
-    DATABASE_URL,
-    DB_PATH,
-    TERMS_JSON_PATH,
-    DASHBOARD_URL,
     SECRET_KEY,
-    TIMEZONE_STR,
     LOG_CHAT_ID,
     ADMIN_ID,
     PRIVACY_URL,
-    TERMS_URL,
     TZ,
     logger,
     get_local_today,
-    normalize_neon_pooler_url,
-    generate_student_token,
-    generate_teacher_token,
-    verify_token_constant_time,
-    encode_user_id,
-    decode_user_id,
     build_student_webapp_url,
     build_teacher_webapp_url,
     escape_md,
     strip_md_delimiters,
     truncate_plain,
     get_safe_display_name,
-    _safe_json_loads,
     _normalize_search_str,
-    _get_trigrams,
-    _compute_similarity_preindexed,
-    compute_fuzzy_similarity,
 )
 from core.learning import (
     SpacedRepetitionAlgorithm,
-    TermsCatalog,
     catalog,
-    SessionTracker,
     session_tracker,
     TestGenerator,
     format_card_back,
@@ -109,19 +91,17 @@ from core.keyboards import (
     BTN_TEST_RESTART,
     BTN_ERR_CARDS,
     BTN_ERR_TESTS,
-    BTN_STATS_WEBAPP,
     BTN_STATS_REMIND_ON,
     BTN_STATS_REMIND_OFF,
     BTN_STATS_RESET_LINK,
     BTN_STATS_MY_TEACHERS,
     BTN_CONFIRM_RESET_YES,
-    BTN_TEACHER_WEBAPP,
     BTN_TEACHER_RESET_LINK,
     BTN_CONFIRM_DELETE_DATA,
     BTN_CANCEL_DELETE_DATA,
     BTN_ACCEPT_POLICY,
 )
-from core.database import Database, db, select_next_card
+from core.database import db, select_next_card
 
 if not SECRET_KEY:
     raise RuntimeError("Переменная окружения SECRET_KEY не задана!")
@@ -275,10 +255,7 @@ class AntiFloodDDoSMiddleware(BaseMiddleware):
 
                 hits = self._user_hits.get(uid)
                 if hits is None:
-                    if (
-                        len(self._user_hits) >= self.max_per_10s
-                        and len(self._user_hits) >= self._max_tracked
-                    ):
+                    if len(self._user_hits) >= self._max_tracked:
                         oldest_k = next(iter(self._user_hits))
                         self._user_hits.pop(oldest_k, None)
                         self._cooldown_until.pop(oldest_k, None)
@@ -765,7 +742,9 @@ async def handle_start(message: Message, state: FSMContext):
         parts = message.text.split(maxsplit=1) if message.text else []
         pending_t_code = None
         if len(parts) > 1 and parts[1].strip().startswith("t_"):
-            pending_t_code = parts[1].strip()[2:].strip()
+            raw_t_code = parts[1].strip()[2:].strip()
+            if re.fullmatch(r"\d{8}", raw_t_code):
+                pending_t_code = raw_t_code
 
         policy_ok = await asyncio.to_thread(db.is_user_policy_accepted, uid)
         if not policy_ok:
@@ -788,6 +767,44 @@ async def handle_start(message: Message, state: FSMContext):
         await render_single_screen(
             message, state, text, reply_markup=Keyboards.main_menu()
         )
+
+
+@router.message(StateFilter(UserFlow.awaiting_broadcast_content))
+async def handle_broadcast_content(message: Message, state: FSMContext):
+    if not message.from_user or not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        return
+    if (message.text or "").strip().lower() in {"/cancel", "отмена"}:
+        await state.clear()
+        await message.answer("❌ Рассылка отменена.", parse_mode=None)
+        return
+
+    await state.clear()
+    user_ids = await asyncio.to_thread(db.get_broadcast_user_ids)
+    total = len(user_ids)
+    if total == 0:
+        await message.answer("Пока нет пользователей, принявших политику.", parse_mode=None)
+        return
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"✅ Отправить ({total})",
+                    callback_data=f"bc_confirm:{message.message_id}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data=f"bc_cancel:{message.message_id}",
+                ),
+            ]
+        ]
+    )
+    await message.reply(
+        f"📣 Готово к адаптивной рассылке на *{total}* чел.\n"
+        f"Скорость автоматически подстроится под онлайн учеников.\n\n"
+        f"Запускаем?",
+        reply_markup=kb,
+    )
 
 
 @router.message(F.text == BTN_ACCEPT_POLICY)
@@ -1623,7 +1640,12 @@ async def _process_search_query_unlocked(message: Message, state: FSMContext):
     await render_single_screen(message, state, card_text, reply_markup=kb)
 
 
-@router.message(StateFilter(UserFlow.in_search), F.text)
+@router.message(
+    StateFilter(UserFlow.in_search),
+    F.text,
+    ~F.text.startswith("/"),
+    ~F.text.in_(SYSTEM_UI_BUTTONS_SET),
+)
 async def handle_search_query(message: Message, state: FSMContext):
     uid = message.from_user.id if message.from_user else message.chat.id
     async with user_lock_manager.get_lock(uid):
@@ -2415,43 +2437,6 @@ async def handle_broadcast_abort_input(callback: CallbackQuery, state: FSMContex
     except Exception:
         pass
 
-
-@router.message(StateFilter(UserFlow.awaiting_broadcast_content))
-async def handle_broadcast_content(message: Message, state: FSMContext):
-    if not message.from_user or not ADMIN_ID or message.from_user.id != ADMIN_ID:
-        return
-    if (message.text or "").strip().lower() in {"/cancel", "отмена"}:
-        await state.clear()
-        await message.answer("❌ Рассылка отменена.", parse_mode=None)
-        return
-
-    await state.clear()
-    user_ids = await asyncio.to_thread(db.get_broadcast_user_ids)
-    total = len(user_ids)
-    if total == 0:
-        await message.answer("Пока нет пользователей, принявших политику.", parse_mode=None)
-        return
-
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=f"✅ Отправить ({total})",
-                    callback_data=f"bc_confirm:{message.message_id}",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отмена",
-                    callback_data=f"bc_cancel:{message.message_id}",
-                ),
-            ]
-        ]
-    )
-    await message.reply(
-        f"📣 Готово к адаптивной рассылке на *{total}* чел.\n"
-        f"Скорость автоматически подстроится под онлайн учеников.\n\n"
-        f"Запускаем?",
-        reply_markup=kb,
-    )
 
 
 @router.callback_query(F.data.startswith("bc_confirm:"))

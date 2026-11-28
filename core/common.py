@@ -13,7 +13,7 @@ import logging
 import urllib.parse
 from datetime import datetime, date, timezone
 from zoneinfo import ZoneInfo
-from typing import Optional, Dict, Any, List, Tuple, Set
+from typing import Optional, Any, List, Tuple, Set
 
 try:
     from dotenv import load_dotenv
